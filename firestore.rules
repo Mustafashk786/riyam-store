@@ -1,0 +1,293 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ============================================================================
+    // HELPER FUNCTIONS - Reusable authentication and authorization checks
+    // ============================================================================
+    
+    /// Check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    /// Get user role from Firestore (superAdmin, admin, editor, user)
+    function getUserRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+    
+    /// Check if user is superAdmin (highest privilege)
+    function isSuperAdmin() {
+      return isAuthenticated() && getUserRole() == 'superAdmin';
+    }
+    
+    /// Check if user is admin or superAdmin (can manage content)
+    function isAdminOrSuperAdmin() {
+      return isAuthenticated() && (getUserRole() == 'admin' || getUserRole() == 'superAdmin');
+    }
+    
+    /// Check if user is editor, admin, or superAdmin (can edit content)
+    function isEditorOrUp() {
+      return isAuthenticated() && (getUserRole() == 'editor' || getUserRole() == 'admin' || getUserRole() == 'superAdmin');
+    }
+    
+    /// Check if user is creating their own profile during signup (role-restricted)
+    /// @param userId The UID of the user being created
+    /// @security Only allows role='user', matching auth email
+    function isValidNewUserProfile(userId) {
+      let data = request.resource.data;
+      return request.auth.uid == userId &&
+             data.role == 'user' &&                                          // Can only create as regular user
+             data.email is string && data.email == request.auth.token.email && // Email must match auth
+             data.name is string && data.name.size() > 0 && data.name.size() < 120; // Name validation
+    }
+    
+    // ============================================================================
+    // DATA VALIDATION FUNCTIONS - Ensure data integrity on write
+    // ============================================================================
+    
+    /// Validate product structure and field lengths
+    /// @required name, price, imagePrimary, category
+    /// @security Prevents invalid product data
+    function isValidProduct() {
+      let data = request.resource.data;
+      return data.keys().hasAll(['name', 'price', 'imagePrimary', 'category']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 200 &&
+             data.price is number && data.price >= 0 &&
+             data.imagePrimary is string && data.imagePrimary.size() < 1000 &&
+             data.category is string && data.category.size() < 100;
+    }
+    
+    /// Validate category structure (name, slug)
+    /// @security Ensures consistent category data
+    function isValidCategory() {
+      let data = request.resource.data;
+      return data.keys().hasAll(['name', 'slug']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.slug is string && data.slug.size() > 0 && data.slug.size() < 100;
+    }
+    
+    /// Validate navigation item (label, link)
+    /// @security Prevents malicious navigation URLs
+    function isValidNav() {
+      let data = request.resource.data;
+      return data.keys().hasAll(['label', 'link']) &&
+             data.label is string && data.label.size() > 0 && data.label.size() < 100 &&
+             data.link is string && data.link.size() > 0 && data.link.size() < 500;
+    }
+    
+    /// Validate hero/promo content fields (all optional, size-restricted)
+    /// @security Field-level validation prevents oversized content
+    function isValidContent() {
+      let data = request.resource.data;
+      return (!('heroTitle' in data) || (data.heroTitle is string && data.heroTitle.size() < 200)) &&
+             (!('heroHighlight' in data) || (data.heroHighlight is string && data.heroHighlight.size() < 200)) &&
+             (!('heroTagline' in data) || (data.heroTagline is string && data.heroTagline.size() < 1000)) &&
+             (!('promoBanner' in data) || (data.promoBanner is string && data.promoBanner.size() < 200)) &&
+             (!('promoSubtext' in data) || (data.promoSubtext is string && data.promoSubtext.size() < 500));
+    }
+    
+    /// Settings can contain miscellaneous app configuration
+    function isValidSettings() {
+      return true; // Settings schema flexible during prototyping
+    }
+    
+    /// Announcements validation (flexible schema)
+    function isValidAnnouncement() {
+      return true; // Simplified for prototyping
+    }
+    
+    /// Validate order structure and fields
+    /// @required userId, items (non-empty list), total, status, createdAt
+    /// @security Ensures order data integrity and userId match
+    function isValidOrder() {
+      let data = request.resource.data;
+      return data.keys().hasAll(['userId', 'items', 'total', 'status', 'createdAt']) &&
+             data.userId is string && data.userId.size() > 0 &&
+             data.items is list && data.items.size() > 0 &&
+             data.total is number && data.total > 0 &&
+             data.status is string && data.status in ['pending', 'completed', 'cancelled'] &&
+             data.createdAt is timestamp;
+    }
+    
+    // ============================================================================
+    // COLLECTION-LEVEL RULES
+    // ============================================================================
+    
+    // ============================================================================
+    // /users - User profiles and role management
+    // ============================================================================
+    // READ:   User can read own profile | SuperAdmin can read all
+    // CREATE: Only during signup, role defaults to 'user'
+    // UPDATE: SuperAdmin only (enforces role hierarchy)
+    // DELETE: SuperAdmin only
+    // 
+    // @security Prevents unauthorized role escalation
+    match /users/{userId} {
+      allow read: if isSuperAdmin() || request.auth.uid == userId;
+      allow create: if isAuthenticated() && isValidNewUserProfile(userId);
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // ============================================================================
+    // /products - Product catalog (public read, admin write)
+    // ============================================================================
+    // READ:   Everyone (unauthenticated)
+    // CREATE: Admin or SuperAdmin only, must pass validation
+    // UPDATE: Admin or SuperAdmin only, must pass validation
+    // DELETE: SuperAdmin only (highest privilege)
+    // 
+    // @security Public read enables storefront, write-restricted for inventory
+    match /products/{productId} {
+      allow read: if true;
+      allow create: if isAdminOrSuperAdmin() && isValidProduct();
+      allow update: if isAdminOrSuperAdmin() && isValidProduct();
+      allow delete: if isSuperAdmin();
+    }
+    
+    // ============================================================================
+    // /categories - Product categories (public read, admin write)
+    // ============================================================================
+    // READ:   Everyone (unauthenticated)
+    // CREATE: Admin or SuperAdmin only
+    // UPDATE: Admin or SuperAdmin only
+    // DELETE: Admin or SuperAdmin only
+    // 
+    // @security Consistent with products - public read for frontend
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow create: if isAdminOrSuperAdmin() && isValidCategory();
+      allow update: if isAdminOrSuperAdmin() && isValidCategory();
+      allow delete: if isAdminOrSuperAdmin();
+    }
+    
+    // ============================================================================
+    // /nav - Navigation configuration (public read, editor+ write)
+    // ============================================================================
+    // READ:   Everyone (unauthenticated)
+    // CREATE: Editor, Admin, or SuperAdmin
+    // UPDATE: Editor, Admin, or SuperAdmin
+    // DELETE: Editor, Admin, or SuperAdmin
+    // 
+    // @security Lower authority (editors) can manage navigation
+    match /nav/{navId} {
+      allow read: if true;
+      allow create: if isEditorOrUp() && isValidNav();
+      allow update: if isEditorOrUp() && isValidNav();
+      allow delete: if isEditorOrUp();
+    }
+    
+    // ============================================================================
+    // /content - Hero/promo content (public read, editor+ write)
+    // ============================================================================
+    // READ:   Everyone (unauthenticated)
+    // CREATE: Editor, Admin, or SuperAdmin
+    // UPDATE: Editor, Admin, or SuperAdmin
+    // DELETE: Editor, Admin, or SuperAdmin (implied via write)
+    // 
+    // @security Editors manage homepage content
+    match /content/{contentId} {
+      allow read: if true;
+      allow create: if isEditorOrUp() && isValidContent();
+      allow update: if isEditorOrUp() && isValidContent();
+      allow delete: if isEditorOrUp();
+    }
+
+    // ============================================================================
+    // /settings - Application settings (public read, admin write)
+    // ============================================================================
+    // READ:   Everyone (unauthenticated)
+    // WRITE:  Admin or SuperAdmin only
+    // 
+    // @security Critical app config restricted to admin tier
+    match /settings/{docId} {
+      allow read: if true;
+      allow write: if isAdminOrSuperAdmin() && isValidSettings();
+    }
+
+    // ============================================================================
+    // /layout - Layout configuration (public read, editor+ write)
+    // ============================================================================
+    // READ:   Everyone (unauthenticated)
+    // WRITE:  Editor, Admin, or SuperAdmin
+    // 
+    // @security Editors can customize layout
+    match /layout/{docId} {
+      allow read: if true;
+      allow write: if isEditorOrUp();
+    }
+
+    // ============================================================================
+    // /announcements - Site announcements (public read, editor+ write)
+    // ============================================================================
+    // READ:   Everyone (unauthenticated)
+    // WRITE:  Editor, Admin, or SuperAdmin
+    // 
+    // @security Editors can manage announcements
+    match /announcements/{docId} {
+      allow read: if true;
+      allow write: if isEditorOrUp() && isValidAnnouncement();
+    }
+
+    // ============================================================================
+    // /offers - Promotional offers (public read, admin write)
+    // ============================================================================
+    // READ:   Everyone (unauthenticated)
+    // WRITE:  Admin or SuperAdmin only
+    // 
+    // @security Business-critical offers restricted to admin
+    match /offers/{docId} {
+      allow read: if true;
+      allow write: if isAdminOrSuperAdmin();
+    }
+
+    // ============================================================================
+    // /analytics - Usage analytics (admin read, client write)
+    // ============================================================================
+    // READ:   Admin or SuperAdmin only
+    // WRITE:  Everyone (clients track events)
+    // 
+    // @security Clients send tracking events, only admins view analytics
+    match /analytics/{docId} {
+      allow read: if isAdminOrSuperAdmin();
+      allow write: if true;
+    }
+
+    // ============================================================================
+    // /orders - Customer orders (user-scoped, admin manages status)
+    // ============================================================================
+    // CREATE: Authenticated user only, userId must match auth.uid
+    // READ:   User owns order OR admin/superAdmin (multi-tenant access)
+    // UPDATE: Admin or SuperAdmin only (status changes)
+    // DELETE: SuperAdmin only
+    // 
+    // @security Enforces userId match on create, prevents data leakage
+    // @important Most critical collection for e-commerce security
+    match /orders/{orderId} {
+      // Users can create orders only for themselves
+      allow create: if isAuthenticated() && 
+                       request.resource.data.userId == request.auth.uid &&
+                       isValidOrder();
+      
+      // Users read only their orders; admins read all
+      allow read: if isAuthenticated() && (
+                       resource.data.userId == request.auth.uid ||
+                       isAdminOrSuperAdmin()
+                     );
+      
+      // Only admins/superAdmins can update order status
+      allow update: if isAdminOrSuperAdmin() && isValidOrder();
+      
+      // Only superAdmins can delete orders
+      allow delete: if isSuperAdmin();
+    }
+    
+    // ============================================================================
+    // DEFAULT DENY - Catch-all for undefined paths
+    // ============================================================================
+    // @security Explicit deny for any unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

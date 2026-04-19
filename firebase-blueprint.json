@@ -1,0 +1,72 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "A product in the store",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "price": { "type": "number" },
+        "originalPrice": { "type": "number" },
+        "discount": { "type": "string" },
+        "imagePrimary": { "type": "string" },
+        "imageHover": { "type": "string" },
+        "category": { "type": "string" },
+        "reviews": { "type": "number" },
+        "rating": { "type": "number" }
+      },
+      "required": ["name", "price", "imagePrimary", "category"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "A product category",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "slug": { "type": "string" }
+      },
+      "required": ["name", "slug"]
+    },
+    "NavItem": {
+      "title": "NavItem",
+      "description": "A navigation link",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string" },
+        "link": { "type": "string" }
+      },
+      "required": ["label", "link"]
+    },
+    "Content": {
+      "title": "Content",
+      "description": "Homepage content",
+      "type": "object",
+      "properties": {
+        "heroTitle": { "type": "string" },
+        "heroHighlight": { "type": "string" },
+        "heroTagline": { "type": "string" },
+        "promoBanner": { "type": "string" },
+        "promoSubtext": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "Product" },
+      "description": "Store products"
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "Category" },
+      "description": "Store categories"
+    },
+    "/nav/{navId}": {
+      "schema": { "$ref": "NavItem" },
+      "description": "Navigation items"
+    },
+    "/content/{contentId}": {
+      "schema": { "$ref": "Content" },
+      "description": "Dynamic content"
+    }
+  }
+}
